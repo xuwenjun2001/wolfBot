@@ -100,7 +100,7 @@ class SearchTests(unittest.TestCase):
     def test_html_validates_reply_metadata_and_ignores_quote_pid(self):
         parsed = parse_search_html(html_body(), 1)
         self.assertEqual([(p['tid'], p['pid'], p['authorid']) for p in parsed['posts']], [(100, 42, AUTHOR)])
-        self.assertIn('真实回复', parsed['posts'][0]['content'])
+        self.assertEqual(parsed['posts'][0]['content'], '引用引用链接\n==================\n真实回复')
         self.assertNotIn('timestamp', parsed['posts'][0])
 
     def test_html_rejects_truncation_wrong_author_page_and_forged_reply_link(self):
@@ -333,6 +333,8 @@ class SearchTests(unittest.TestCase):
         target = AuthorMonitor(AUTHOR, AuthorSearchClient())
         target.busy, target.failed, app.status = True, 2, Mock()
         app.targets = {str(AUTHOR): target}
+        app.paused = False
+        app.state = {'authors': {str(AUTHOR): {}}, 'pending': []}
         app.handle_poll_event('retry', 3)
         self.assertTrue(app.busy)
         self.assertEqual(target.failed, 2)

@@ -8,13 +8,9 @@ import time
 import urllib.parse
 
 from feishu import post_key
+from post_text import plain, post_text
 
 AUTHOR = 60916468
-
-
-def plain(text):
-    text = re.sub(r'<br\s*/?>|\[/?(?:quote|collapse)[^\]]*\]', '\n', str(text), flags=re.I)
-    return html.unescape(re.sub(r'<[^>]*>|\[[^\]]*\]', '', text)).strip()
 
 
 def make_post(record, page, subject='', author=AUTHOR):
@@ -38,7 +34,7 @@ def make_post(record, page, subject='', author=AUTHOR):
         raise ValueError('用户发言作者、标识或时间不匹配')
     return {'tid': tid, 'pid': pid, 'authorid': actual_author, 'timestamp': stamp,
             'date': date,
-            'content': plain(record['content']), 'subject': plain(subject), 'page': page}
+            'content': post_text(record['content']), 'subject': plain(subject), 'page': page}
 
 
 def parse_search_page(data, requested, author=AUTHOR):
@@ -146,6 +142,8 @@ class SearchHTMLParser(HTMLParser):
                 value = ''.join(self.parts)
                 if kind == 'script':
                     self.row['scripts'].append(value)
+                elif kind == 'content':
+                    self.row[kind] = post_text(value)
                 else:
                     self.row[kind] = plain(value)
                 self.capture = None

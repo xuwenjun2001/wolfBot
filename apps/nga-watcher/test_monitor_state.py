@@ -18,7 +18,7 @@ from test_search_posts import api_body, html_body, FakeSearch, result
 from watcher import App, AuthorMonitor, AuthorSearchClient, poll_thread, read_state, save_state
 
 
-FIRST, SECOND, THIRD = 60916468, 150058, 63513284
+FIRST, SECOND = 60916468, 150058
 
 
 def post(author, pid, stamp):
@@ -39,7 +39,7 @@ class MonitorTests(unittest.TestCase):
         app = App.__new__(App)
         app.state = prepare_monitors(legacy_state())
         app.targets = {str(uid): AuthorMonitor(uid, AuthorSearchClient(author=uid)) for uid in AUTHORS}
-        app.status, app.details, app.feishu_status = Mock(), Mock(), Mock()
+        app.status, app.feishu_status = Mock(), Mock()
         app.feishu_config = {'enabled': True}
         app.render_posts, app.show_alert = Mock(), Mock()
         app.paused, app.smoke = False, False
@@ -100,14 +100,14 @@ class MonitorTests(unittest.TestCase):
 
     def test_concurrent_completions_preserve_both_queues_and_progress(self):
         state = prepare_monitors(legacy_state())
-        for order in ((FIRST, SECOND, THIRD), (THIRD, SECOND, FIRST)):
+        for order in (AUTHORS, reversed(AUTHORS)):
             current = copy.deepcopy(state)
             for author in order:
                 new = post(author, author, 500)
                 progress = dict(state['authors'][str(author)], search_watermark=480, recent=[new])
                 current = merge_author_result(current, author, progress, [new], True)
             self.assertEqual({p['authorid'] for p in current['pending']}, set(AUTHORS))
-            self.assertEqual(len(current['feishu_outbox']), 4)
+            self.assertEqual(len(current['feishu_outbox']), len(AUTHORS) + 1)
             for author in AUTHORS:
                 self.assertEqual(current['authors'][str(author)]['search_watermark'], 480)
 
@@ -134,18 +134,19 @@ class MonitorTests(unittest.TestCase):
     def test_busy_author_does_not_block_other_authors_and_checks_never_overlap(self):
         app = self.mock_app()
         app.targets[str(FIRST)].busy = True
+        due = set(AUTHORS) - {FIRST}
         polled = ({'recent': [], 'rows': 0, 'page': 1}, [], True)
         with patch('watcher.poll', return_value=polled) as poll, patch('watcher.threading.Thread') as thread:
             app.check()
             app.check()
-            self.assertEqual(thread.call_count, 2)
+            self.assertEqual(thread.call_count, len(due))
             for call in thread.call_args_list:
                 call.kwargs['target']()
-        self.assertEqual(poll.call_count, 2)
-        self.assertEqual({args.args[0].author for args in poll.call_args_list}, {SECOND, THIRD})
-        received = [app.events.get_nowait() for _ in range(2)]
+        self.assertEqual(poll.call_count, len(due))
+        self.assertEqual({args.args[0].author for args in poll.call_args_list}, due)
+        received = [app.events.get_nowait() for _ in due]
         self.assertEqual({(kind, value[0], value[1]) for kind, value in received},
-                         {('poll', uid, 'ok') for uid in (SECOND, THIRD)})
+                         {('poll', uid, 'ok') for uid in due})
 
     def test_success_of_one_author_does_not_postpone_other_schedule(self):
         app = self.mock_app()
@@ -178,8 +179,9 @@ class MonitorTests(unittest.TestCase):
     def test_tick_starts_due_author_while_other_is_retrying(self):
         app = self.mock_app()
         app.targets[str(FIRST)].busy = True
+        for target in app.targets.values():
+            target.next_check = time.monotonic() + 60
         app.targets[str(SECOND)].next_check = 0
-        app.targets[str(THIRD)].next_check = time.monotonic() + 60
         app.root, app.dispatch_feishu, app.check = Mock(), Mock(), Mock()
         app.tick()
         app.check.assert_called_once_with(str(SECOND))

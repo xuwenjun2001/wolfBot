@@ -32,6 +32,7 @@ from market_volume import MarketMonitor
 from monitor_state import (AUTHORS, THREADS, discard_feishu_backlog,
                            merge_author_result, monitor_url, prepare_monitors, search_url)
 from nga_auth import SEARCH_URL, load_cookie, open_settings as open_nga_settings, validate_cookie
+from post_text import plain, post_text
 from search_posts import make_post, parse_search_html, parse_search_page, poll_search, validate_order
 
 URL = 'https://ngabbs.com/read.php?tid=47559481&authorid=60916468&opt=262144'
@@ -56,11 +57,6 @@ def read_response(response, limit=8_000_000):
         total += len(chunk)
         if total > limit:
             raise ValueError('服务器响应超过大小限制')
-
-
-def plain(text):
-    text = re.sub(r'<br\s*/?>|\[/?(?:quote|collapse)[^\]]*\]', '\n', str(text), flags=re.I)
-    return html.unescape(re.sub(r'<[^>]*>|\[[^\]]*\]', '', text)).strip()
 
 
 def save_state(state, path=STATE_FILE):
@@ -282,10 +278,11 @@ class PostHTMLParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         identity = attrs.get('id', '')
-        if self.capture:
-            self.parts.append(self.get_starttag_text())
         if tag not in ('br', 'img', 'meta', 'link', 'hr', 'input', 'wbr'):
             self.stack.append((tag, identity))
+        if self.capture:
+            self.parts.append(self.get_starttag_text())
+            return
         match = re.fullmatch(r'post(author|date|content|container)(\d+)', identity)
         if match:
             kind, index = match.groups()
@@ -300,7 +297,7 @@ class PostHTMLParser(HTMLParser):
                 self.capture = (index, kind, len(self.stack))
                 self.parts = []
         pid = re.fullmatch(r'pid(\d+)Anchor', identity)
-        if pid and not self.capture:
+        if pid:
             for _, parent in reversed(self.stack):
                 container = re.fullmatch(r'postcontainer(\d+)', parent)
                 if container:
@@ -316,7 +313,9 @@ class PostHTMLParser(HTMLParser):
         if self.capture:
             index, kind, depth = self.capture
             if len(self.stack) == depth and self.stack[-1][0] == tag:
-                self.posts[index][kind] = plain(''.join(self.parts))
+                value = ''.join(self.parts)
+                # make_post renders the original content once, just as for JSON records.
+                self.posts[index][kind] = value if kind == 'content' else plain(value)
                 self.capture = None
             else:
                 self.parts.append(f'</{tag}>')
@@ -364,9 +363,6 @@ def parse_html_page(body, requested, author=AUTHOR, tid=47559481, *, allow_gaps=
         if not all(key in record for key in ('pid', 'authorid', 'content', 'date')) or record['authorid'] != author or record['pid'] < 0 or not re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}', record['date']):
             raise ValueError('网页发言字段缺失或作者不匹配')
         post = make_post(dict(record, tid=tid, postdate=record['date']), current, author=author)
-        # PostHTMLParser already converted the content to plain text. Decoding
-        # it again changes quoted entities and can remove literal angle brackets.
-        post['content'] = record['content']
         posts.append(post)
     if len({p['pid'] for p in posts}) != len(posts):
         raise ValueError('网页出现重复 PID')
@@ -395,7 +391,7 @@ def parse_page(data, requested):
         if pid <= 0:
             continue
         posts.append({'pid': pid, 'date': str(post.get('postdate', '')),
-                      'content': plain(post.get('content', '')), 'page': page})
+                      'content': post_text(str(post.get('content', ''))), 'page': page})
     if '__R__ROWS' in data and (len(raw_posts) != int(data['__R__ROWS']) or len(posts) != len(raw_posts)):
         raise ValueError('JSON 发言数量或作者不匹配，保留原进度')
     if rows and not posts:
@@ -797,19 +793,24 @@ class App:
         style.theme_use('clam')
         style.configure('TButton', font=('Microsoft YaHei UI', 11), padding=9)
         tk.Label(root, text='NGA 发言雷达', bg='#0b1220', fg='#f8fafc', font=('Microsoft YaHei UI', 26, 'bold')).pack(anchor='w', padx=28, pady=(24, 5))
-        scopes = '  /  '.join(f'UID {author}：' + (f'帖子 {THREADS[author]}' if author in THREADS else '跨帖搜索') for author in AUTHORS)
-        tk.Label(root, text=f'{scopes}  /  各自每 60 秒检查，忙时每 {BUSY_RETRY_INTERVAL:g} 秒重试', bg='#0b1220', fg='#94a3b8', font=('Microsoft YaHei UI', 11)).pack(anchor='w', padx=30)
+        tk.Label(root, text=f'每位用户每 {INTERVAL} 秒检查一次，服务器忙时每 {BUSY_RETRY_INTERVAL:g} 秒重试', bg='#0b1220', fg='#94a3b8', font=('Microsoft YaHei UI', 11)).pack(anchor='w', padx=30)
         self.status = tk.StringVar()
-        self.details = tk.StringVar()
         self.market_status = tk.StringVar(value=self.market.status(self.paused))
         self.refresh_status()
-        tk.Label(root, textvariable=self.status, bg='#132538', fg='#5eead4', font=('Microsoft YaHei UI', 13, 'bold'), anchor='w', justify='left', padx=18, pady=18, wraplength=980).pack(fill='x', padx=28, pady=(22, 5))
-        tk.Label(root, textvariable=self.details, bg='#0b1220', fg='#94a3b8', justify='left', font=('Microsoft YaHei UI', 10)).pack(anchor='w', padx=30, pady=5)
+        tk.Label(root, textvariable=self.status, bg='#132538', fg='#5eead4', font=('Microsoft YaHei UI', 11), anchor='w', justify='left', padx=18, pady=10, wraplength=945).pack(fill='x', padx=28, pady=(14, 5))
         tk.Label(root, textvariable=self.feishu_status, bg='#0b1220', fg='#fbbf24', font=('Microsoft YaHei UI', 10), anchor='w', wraplength=810).pack(fill='x', padx=30)
         bar = tk.Frame(root, bg='#0b1220')
         bar.pack(fill='x', padx=28, pady=12)
-        for label, action in [('立即检查', self.check), *[(f'打开 {author}', lambda uid=author: webbrowser.open(monitor_url(uid))) for author in AUTHORS], ('测试强提醒', self.test_alert)]:
-            ttk.Button(bar, text=label, command=action).pack(side='left', padx=(0, 8))
+        ttk.Button(bar, text='立即检查', command=self.check).pack(side='left', padx=(0, 8))
+        open_target = ttk.Menubutton(bar, text='打开监控页')
+        targets_menu = tk.Menu(open_target, tearoff=False)
+        for author in AUTHORS:
+            scope = f'帖子 {THREADS[author]}' if author in THREADS else '跨帖搜索'
+            targets_menu.add_command(label=f'UID {author} · {scope}',
+                                     command=lambda uid=author: webbrowser.open(monitor_url(uid)))
+        open_target.configure(menu=targets_menu)
+        open_target.pack(side='left', padx=(0, 8))
+        ttk.Button(bar, text='测试强提醒', command=self.test_alert).pack(side='left', padx=(0, 8))
         self.pause_button = ttk.Button(bar, text='暂停监控', command=self.toggle)
         self.pause_button.pack(side='left')
         ttk.Button(bar, text='飞书设置', command=self.open_feishu_settings).pack(side='left', padx=(8, 0))
@@ -818,8 +819,8 @@ class App:
                  font=('Microsoft YaHei UI', 11), anchor='w', justify='left',
                  padx=18, pady=9, wraplength=970).pack(fill='x', padx=28, pady=(0, 10))
         self.content = tk.Text(root, bg='#111c2e', fg='#e2e8f0', insertbackground='white', relief='flat', wrap='word', font=('Microsoft YaHei UI', 11), padx=18, pady=16)
-        self.content.pack(fill='both', expand=True, padx=28, pady=(0, 14))
-        tk.Label(root, text='新发言和指数放量会置顶弹窗并循环响铃，确认后停止。\n最小化可继续运行，退出或电脑睡眠期间暂停检查。', bg='#0b1220', fg='#94a3b8', justify='left', font=('Microsoft YaHei UI', 10)).pack(anchor='w', padx=30, pady=(0, 16))
+        tk.Label(root, text='新发言和指数放量会置顶弹窗并循环响铃，确认后停止。最小化可继续运行。', bg='#0b1220', fg='#94a3b8', justify='left', font=('Microsoft YaHei UI', 10)).pack(side='bottom', anchor='w', padx=30, pady=(0, 12))
+        self.content.pack(fill='both', expand=True, padx=28, pady=(0, 10))
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.render_posts()
         if smoke:
@@ -843,7 +844,19 @@ class App:
         return client
 
     def refresh_status(self):
-        self.status.set('\n'.join(f'UID {target.author} · {target.message}' for target in self.targets.values()))
+        lines = []
+        now = time.monotonic()
+        for uid, target in self.targets.items():
+            progress = self.state['authors'][uid]
+            last = progress.get('last_success')
+            stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(last)) if last else '尚未成功'
+            remaining = max(0, math.ceil(target.next_check - now))
+            activity = '已暂停' if self.paused else ('检查中' if target.busy else f'{remaining} 秒后检查')
+            lines.append(f'UID {uid} · {target.message}  |  上次成功：{stamp}  |  {activity}  |  来源：{progress.get("source", "尚未检查")}')
+        lines.append(f'待确认：{len(self.state["pending"])} 条')
+        status = '\n'.join(lines)
+        if status != self.status.get():
+            self.status.set(status)
 
     def render_posts(self):
         self.content.config(state='normal')
@@ -952,17 +965,11 @@ class App:
                         self.market.notes[alerts[-1].symbol] += ' · 提醒记录保存失败'
                     self.market_alerts.update({(alert.symbol, alert.bar_end): alert for alert in alerts})
                     self.show_alert()
-        lines = []
+        now = time.monotonic()
         for uid, target in self.targets.items():
-            remaining = max(0, math.ceil(target.next_check - time.monotonic()))
-            progress = self.state['authors'][uid]
-            last = progress.get('last_success')
-            stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(last)) if last else '尚未成功'
-            activity = '已暂停' if self.paused else ('检查进行中' if target.busy else f'下次检查：{remaining} 秒')
-            lines.append(f'UID {uid}  |  上次成功：{stamp}  |  {activity}  |  来源：{progress.get("source", "尚未检查")}')
-            if not self.paused and not target.busy and remaining == 0:
+            if not self.paused and not target.busy and target.next_check <= now:
                 self.check(uid)
-        self.details.set('\n'.join(lines) + f'\n待确认：{len(self.state["pending"])} 条')
+        self.refresh_status()
         if not self.smoke:
             self.market.tick(datetime.now(CHINA), time.monotonic(), self.paused)
             market_status = self.market.status(self.paused)

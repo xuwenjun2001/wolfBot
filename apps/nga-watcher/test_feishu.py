@@ -33,6 +33,7 @@ class FeishuTests(unittest.TestCase):
         app.feishu_status = Mock()
         app.status = Mock()
         app.feishu_busy = True
+        app.paused = False
         app.feishu_storage_error = False
         app.targets = {str(uid): AuthorMonitor(uid, AuthorSearchClient(author=uid)) for uid in AUTHORS}
         app.targets[str(AUTHORS[0])].busy = True
@@ -60,6 +61,17 @@ class FeishuTests(unittest.TestCase):
         self.assertIn(POST['date'], text)
         self.assertIn('点击原帖', text)
         self.assertLess(len(json.dumps(payload, ensure_ascii=False).encode('utf-8')), 20000)
+
+    def test_long_quoted_message_keeps_a_complete_divider_and_the_authors_reply(self):
+        divider = '\n==================\n'
+        for quote, reply in [('引' * 5000, '自己的回复'), ('引言', '回' * 3000),
+                             ('引' * 2000, '回' * 3000)]:
+            payload = build_payload(CONFIG, dict(POST, content=quote + divider + reply))
+            text = json.loads(payload['content'])['text']
+            self.assertIn(divider + reply[:100], text)
+            self.assertIn(quote[:100], text)
+            self.assertIn('点击原帖', text)
+            self.assertIn('pid=42', text)
 
     def test_retry_uuid_survives_restart_and_is_specific_to_recipient(self):
         self.assertEqual(build_payload(CONFIG, POST)['uuid'], build_payload(CONFIG, copy.deepcopy(POST))['uuid'])

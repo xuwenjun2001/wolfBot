@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from post_text import feishu_preview
+
 DEFAULT_CONFIG = {'enabled': False, 'app_id': '', 'app_secret': '',
                   'receive_id_type': 'email', 'receive_id': ''}
 API = 'https://open.feishu.cn/open-apis'
@@ -66,9 +68,7 @@ def build_payload(config, post=None):
         text = 'NGA 发言提醒 · 飞书单聊连接测试\n收到这条消息，说明机器人已能私聊你。\n监控：应用中已启用的用户发言搜索页'
         message_uuid = str(uuid.uuid4())
     else:
-        content = str(post.get('content', ''))
-        if len(content) > 1200:
-            content = content[:1200] + '\n…正文较长，点击原帖查看完整内容'
+        content = feishu_preview(str(post.get('content', '')))
         subject = str(post.get('subject', '')).strip()
         text = (f'NGA 新发言提醒 · UID {int(post.get("authorid", 60916468))}\n'
                 f'时间：{post["date"]}  |  PID：{int(post["pid"])}\n\n'

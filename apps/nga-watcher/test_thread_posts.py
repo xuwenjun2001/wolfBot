@@ -133,6 +133,39 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(set(state['authors']), {str(uid) for uid in AUTHORS})
         self.assertEqual(prepare_monitors(state), state)
 
+    def test_two_additional_authors_baseline_then_deliver_only_their_new_replies(self):
+        original = prepare_monitors(legacy_state())
+        new_uids = (67142257, 67374580)
+        for uid in new_uids:
+            del original['authors'][str(uid)]
+        state = prepare_monitors(original)
+        for uid in new_uids:
+            client = App.make_client(Mock(), uid, '')
+            self.assertEqual((client.author, client.tid), (uid, 47288722))
+            source = data((uid,), rows=1)
+            source['__R'][0]['authorid'] = uid
+            with patch.object(client, 'page', return_value=parse_thread_page(source, 1, uid, TID)):
+                initial, fresh, baseline = poll(client, state['authors'][str(uid)])
+            self.assertTrue(baseline)
+            self.assertEqual(fresh, [])
+            state = merge_author_result(state, uid, initial, fresh, True)
+        self.assertEqual(state['feishu_outbox'], original['feishu_outbox'])
+        self.assertEqual(state['pending'], original['pending'])
+        for uid in new_uids:
+            client = AuthorThreadClient(author=uid, tid=TID)
+            source = data((uid, uid + 1), rows=2)
+            for item in source['__R']:
+                item['authorid'] = uid
+            with patch.object(client, 'page', return_value=parse_thread_page(source, 1, uid, TID)):
+                updated, fresh, baseline = poll(client, state['authors'][str(uid)])
+            self.assertFalse(baseline)
+            self.assertEqual([(p['authorid'], p['pid'], p['content']) for p in fresh],
+                             [(uid, uid + 1, '引用\n==================\n实际发言')])
+            state = merge_author_result(state, uid, updated, fresh, True)
+        self.assertEqual([p['authorid'] for p in state['feishu_outbox'][-2:]], list(new_uids))
+        for uid, old_progress in original['authors'].items():
+            self.assertEqual(state['authors'][uid], old_progress)
+
     def test_json_validates_author_topic_and_all_fields_including_pid_zero(self):
         parsed = parse_thread_page(data((0, 42)), 1, AUTHOR, TID)
         self.assertEqual([p['pid'] for p in parsed['posts']], [0, 42])
@@ -178,7 +211,14 @@ class ThreadTests(unittest.TestCase):
         expected = parse_thread_page(source, 1, AUTHOR, TID)['posts'][0]['content']
         actual = parse_html_page(page, 1, AUTHOR, TID)['posts'][0]['content']
         self.assertEqual(actual, expected)
-        self.assertIn('<value>', actual)
+        self.assertEqual(actual, 'wrong\n==================\nnew &#160;post <value>')
+
+    def test_html_quote_cannot_supply_a_post_identity_or_content_field(self):
+        body = html_body().replace('[pid=999]wrong[/pid]',
+                                   "<a id='pid999Anchor'></a><b id='postcontent99'>wrong</b>")
+        posts = parse_html_page(body, 1, AUTHOR, TID)['posts']
+        self.assertEqual([(p['pid'], p['content']) for p in posts],
+                         [(42, 'wrong\n==================\nnew post')])
 
     def test_both_sources_truncated_leave_thread_progress_unchanged(self):
         client = AuthorThreadClient()

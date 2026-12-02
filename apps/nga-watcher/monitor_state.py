@@ -5,8 +5,9 @@ import copy
 
 from feishu import enqueue_posts, post_key
 
-AUTHORS = (60916468, 63513284, 150058)
-THREADS = {60916468: 47908854, 63513284: 47908854, 150058: 47288722}
+AUTHORS = (60916468, 63513284, 150058, 67142257, 67374580)
+THREADS = {60916468: 47908854, 63513284: 47908854,
+           150058: 47288722, 67142257: 47288722, 67374580: 47288722}
 THREAD_START_PAGES = {}
 PROGRESS_FIELDS = ('watermark', 'page', 'monitor', 'search_watermark',
                    'search_seen', 'recent', 'last_success', 'rows', 'source', 'thread_id')
