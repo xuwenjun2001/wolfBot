@@ -8,7 +8,8 @@ import time
 import urllib.parse
 
 from feishu import post_key
-from post_text import plain, post_text
+from post_text import plain
+from post_images import post_content
 
 AUTHOR = 60916468
 
@@ -34,7 +35,7 @@ def make_post(record, page, subject='', author=AUTHOR):
         raise ValueError('用户发言作者、标识或时间不匹配')
     return {'tid': tid, 'pid': pid, 'authorid': actual_author, 'timestamp': stamp,
             'date': date,
-            'content': post_text(record['content']), 'subject': plain(subject), 'page': page}
+            **post_content(record['content']), 'subject': plain(subject), 'page': page}
 
 
 def parse_search_page(data, requested, author=AUTHOR):
@@ -143,7 +144,7 @@ class SearchHTMLParser(HTMLParser):
                 if kind == 'script':
                     self.row['scripts'].append(value)
                 elif kind == 'content':
-                    self.row[kind] = post_text(value)
+                    self.row.update(post_content(value))
                 else:
                     self.row[kind] = plain(value)
                 self.capture = None
@@ -205,7 +206,7 @@ def parse_search_html(body, requested, author=AUTHOR):
             raise ValueError('用户发言网页的作者或 PID 不匹配')
         if identity not in record['links'] or record['topic_tid'] != record['tid']:
             raise ValueError('用户发言网页缺少真实发言链接')
-        refs.append({key: record[key] for key in ('tid', 'pid', 'content', 'subject')} | {'authorid': actual_author, 'page': current})
+        refs.append({key: record[key] for key in ('tid', 'pid', 'content', 'images', 'subject')} | {'authorid': actual_author, 'page': current})
     if len({post_key(post) for post in refs}) != len(refs):
         raise ValueError('用户发言网页出现重复记录')
     return {'posts': refs, 'page': current, 'size': size, 'rows': None, 'source': 'HTML'}

@@ -10,6 +10,9 @@ from unittest.mock import Mock, patch
 from feishu import DEFAULT_CONFIG, FeishuClient, build_payload, enqueue_posts, read_config, validate_config
 from monitor_state import AUTHORS, prepare_monitors
 from watcher import App, AuthorMonitor, AuthorSearchClient, read_state, save_state
+from post_images import post_content
+from image_transfer import ImageUnavailable
+from test_image_transfer import PNG
 
 
 CONFIG = {'enabled': True, 'app_id': 'cli_example', 'app_secret': 'example-secret',
@@ -91,6 +94,88 @@ class FeishuTests(unittest.TestCase):
         for author in AUTHORS:
             text = json.loads(build_payload(CONFIG, dict(POST, authorid=author))['content'])['text']
             self.assertIn(f'UID {author}\n', text)
+
+    def image_post(self):
+        return dict(POST, **post_content(
+            '[quote]引用[img]https://example.com/quote.png[/img][/quote]'
+            '自己的回复[img]https://example.com/reply.png[/img]'))
+
+    def test_rich_message_keeps_images_in_order_and_on_each_side_of_the_divider(self):
+        post = self.image_post()
+        images = {url: {'image_key': key} for url, key in zip(post['images'], ('img_quote', 'img_reply'))}
+        for content in (post['content'], '长' * 4000 + post['content']):
+            payload = build_payload(CONFIG, dict(post, content=content), images)
+            self.assertEqual(payload['msg_type'], 'post')
+            rows = json.loads(payload['content'])['zh_cn']['content']
+            sequence = [item.get('image_key') or item.get('text') for row in rows for item in row]
+            divider = sequence.index('==================')
+            self.assertLess(sequence.index('img_quote'), divider)
+            self.assertGreater(sequence.index('img_reply'), divider)
+            self.assertIn('自己的回复', sequence)
+            self.assertEqual(rows[-1][0]['href'], 'https://ngabbs.com/read.php?tid=47559481&pid=42')
+            self.assertLess(len(payload['content'].encode('utf-8')), 10000)
+
+    def test_pure_image_post_has_an_image_and_identifies_the_author_and_post(self):
+        post = dict(POST, **post_content('[img]https://example.com/p.png[/img]'))
+        payload = build_payload(CONFIG, post, {post['images'][0]: {'image_key': 'img_only'}})
+        body = json.loads(payload['content'])['zh_cn']['content']
+        self.assertIn([{'tag': 'img', 'image_key': 'img_only'}], body)
+        self.assertIn('PID：42', str(body))
+        self.assertEqual(payload['uuid'], build_payload(CONFIG, POST)['uuid'])
+
+    def test_retry_after_one_upload_fails_reuses_uploaded_images_and_sends_once(self):
+        post = self.image_post()
+        client = FeishuClient(CONFIG)
+        client.token, client.token_until = 'test-token', float('inf')
+        replies = [{'code': 0, 'data': {'image_key': 'img_quote'}},
+                   {'code': 0, 'data': {'image_key': 'img_reply'}},
+                   {'code': 0, 'data': {'message_id': 'om_one'}}]
+        with patch('feishu.download_image', side_effect=[(PNG, 'png', 'image/png'), RuntimeError('下载超时'),
+                                                         (PNG, 'png', 'image/png')]) as download, \
+                patch.object(client, 'request', side_effect=replies) as request:
+            with self.assertRaisesRegex(RuntimeError, '下载超时'):
+                client.send(post)
+            self.assertEqual([call.args[0] for call in request.call_args_list], ['/im/v1/images'])
+            client.token, client.token_until = 'retry-token', float('inf')
+            client.send(post)
+        self.assertEqual(download.call_count, 3)
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         ['/im/v1/images', '/im/v1/images', '/im/v1/messages?receive_id_type=email'])
+        upload = request.call_args_list[0]
+        self.assertIn(b'name="image_type"\r\n\r\nmessage', upload.args[1])
+        self.assertIn(PNG, upload.args[1])
+        self.assertIn('multipart/form-data', upload.kwargs['content_type'])
+        self.assertEqual(request.call_args_list[-1].args[1]['uuid'], build_payload(CONFIG, post)['uuid'])
+
+    def test_send_failure_retries_the_same_rich_message_without_uploading_again(self):
+        post = dict(POST, **post_content('[img]https://example.com/p.png[/img]'))
+        client = FeishuClient(CONFIG)
+        client.token, client.token_until = 'test-token', float('inf')
+        replies = [{'code': 0, 'data': {'image_key': 'img_only'}}, RuntimeError('网络超时'),
+                   {'code': 0, 'data': {'message_id': 'om_one'}}]
+        with patch('feishu.download_image', return_value=(PNG, 'png', 'image/png')) as download, \
+                patch.object(client, 'request', side_effect=replies) as request:
+            with self.assertRaises(RuntimeError):
+                client.send(post)
+            client.token, client.token_until = 'retry-token', float('inf')
+            client.send(post)
+        download.assert_called_once()
+        self.assertEqual(request.call_args_list[1].args[1], request.call_args_list[2].args[1])
+
+    def test_unavailable_image_is_a_labeled_link_and_other_images_still_send(self):
+        client = FeishuClient(CONFIG)
+        client.token, client.token_until = 'test-token', float('inf')
+        post = self.image_post()
+        replies = [{'code': 0, 'data': {'image_key': 'img_reply'}},
+                   {'code': 0, 'data': {'message_id': 'om_one'}}]
+        with patch('feishu.download_image', side_effect=[ImageUnavailable('访问受限'),
+                                                         (PNG, 'png', 'image/png')]), \
+                patch.object(client, 'request', side_effect=replies) as request:
+            client.send(post)
+        rows = json.loads(request.call_args.args[1]['content'])['zh_cn']['content']
+        self.assertTrue(any(item.get('href') == post['images'][0] and '访问受限' in item['text']
+                            for row in rows for item in row))
+        self.assertIn([{'tag': 'img', 'image_key': 'img_reply'}], rows)
 
     def test_topic_roots_are_deduplicated_by_topic_and_pid(self):
         first, second = dict(POST, tid=100, pid=0), dict(POST, tid=200, pid=0)

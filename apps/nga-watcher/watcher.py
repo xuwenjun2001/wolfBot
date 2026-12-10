@@ -32,7 +32,8 @@ from market_volume import MarketMonitor
 from monitor_state import (AUTHORS, THREADS, discard_feishu_backlog,
                            merge_author_result, monitor_url, prepare_monitors, search_url)
 from nga_auth import SEARCH_URL, load_cookie, open_settings as open_nga_settings, validate_cookie
-from post_text import plain, post_text
+from post_text import plain
+from post_images import post_content
 from search_posts import make_post, parse_search_html, parse_search_page, poll_search, validate_order
 
 URL = 'https://ngabbs.com/read.php?tid=47559481&authorid=60916468&opt=262144'
@@ -391,7 +392,7 @@ def parse_page(data, requested):
         if pid <= 0:
             continue
         posts.append({'pid': pid, 'date': str(post.get('postdate', '')),
-                      'content': post_text(str(post.get('content', ''))), 'page': page})
+                      **post_content(str(post.get('content', ''))), 'page': page})
     if '__R__ROWS' in data and (len(raw_posts) != int(data['__R__ROWS']) or len(posts) != len(raw_posts)):
         raise ValueError('JSON 发言数量或作者不匹配，保留原进度')
     if rows and not posts:
@@ -444,7 +445,8 @@ def confirm_thread_gaps(json_page, html_page):
     if any(json_page[key] != html_page[key] for key in ('page', 'pages', 'size', 'floors')):
         raise ValueError('缺楼页面的 JSON 与网页分页或楼层不一致，原进度已保留')
     def records(page):
-        return [(post['tid'], post['pid'], post['authorid'], post['timestamp'] // 60, post['content'])
+        return [(post['tid'], post['pid'], post['authorid'], post['timestamp'] // 60,
+                 post['content'], post.get('images', []))
                 for post in page['posts']]
     if records(json_page) != records(html_page):
         raise ValueError('缺楼页面的 JSON 与网页发言不一致，原进度已保留')
@@ -541,7 +543,8 @@ class AuthorSearchClient(PollingClient):
                 self.cache[key] = dict(post)
             # The list HTML only has the TOPIC creation date. Never use that
             # as this reply's time; use a verified full-post time or the cache.
-            posts.append(dict(post, page=number, content=ref['content'], subject=ref['subject']))
+            posts.append(dict(post, page=number, content=ref['content'],
+                              images=ref['images'], subject=ref['subject']))
         validate_order(posts)
         return dict(result, posts=posts)
 
